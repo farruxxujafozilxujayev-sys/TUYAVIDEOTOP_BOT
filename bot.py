@@ -5,7 +5,7 @@ import glob
 from urllib.parse import urlparse
 
 import yt_dlp
-from telegram import Update, FSInputFile
+from telegram import Update
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -72,7 +72,7 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await message.edit_text("✅ Video tayyor! Yuborilmoqda...")
 
             await update.message.reply_video(
-                video=FSInputFile(file_path),
+                video=file_path
                 caption="Video tayyor! 🎬"
             )
 
