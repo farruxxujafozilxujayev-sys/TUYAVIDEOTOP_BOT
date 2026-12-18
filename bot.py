@@ -57,8 +57,8 @@ def download_video(url, folder):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "Salom! 👋\n\n"
-        "🎬 Video yuklovchi botga xush kelibsiz!\n\n"
+        "Assalomu Alaykum! 👋\n\n"
+        "🎬 Tuya 🐫Video yuklovchi botga xush kelibsiz!\n\n"
         "YouTube, TikTok yoki Instagram "
         "video havolasini yuboring."
     )
