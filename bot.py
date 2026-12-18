@@ -1,10 +1,11 @@
- 
+
 import os
-import asyncio
-import tempfile
+import re
 import glob
+import shutil
+import asyncio
 import logging
-from urllib.parse import urlparse
+import tempfile
 
 import yt_dlp
 
@@ -17,133 +18,361 @@ from telegram.ext import (
     filters,
 )
 
-# LOG
+# =====================================
+# 1. BOT SOZLAMALARI
+# =====================================
+
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+
+MAX_FILE_SIZE = 49 * 1024 * 1024
+MAX_CONCURRENT_DOWNLOADS = 3
+
+DOWNLOAD_SEMAPHORE = asyncio.Semaphore(
+    MAX_CONCURRENT_DOWNLOADS
+)
+
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO
 )
 
-BOT_TOKEN = os.getenv("BOT_TOKEN")
-
-ALLOWED_DOMAINS = {
-    "youtube.com",
-    "youtu.be",
-    "tiktok.com",
-    "instagram.com",
-}
+logger = logging.getLogger(__name__)
 
 
-def download_video(url, folder):
-    options = {
-        "format": "best[filesize<45M][ext=mp4]/best[filesize<45M]/best[height<=720]",
-        "outtmpl": os.path.join(folder, "video.%(ext)s"),
-        "max_filesize": 45 * 1024 * 1024,
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        "merge_output_format": "mp4",
-    }
+# =====================================
+# 2. HAVOLANI ANIQLASH
+# =====================================
 
-    with yt_dlp.YoutubeDL(options) as ydl:
-        ydl.download([url])
+def get_url(text):
+    if not text:
+        return None
 
-    files = glob.glob(os.path.join(folder, "video.*"))
-
-    if not files:
-        raise Exception("Video topilmadi.")
-
-    return files[0]
-
-
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "Assalomu Alaykum! 👋\n\n"
-        "🎬 Tuya 🐫Video yuklovchi botga xush kelibsiz!\n\n"
-        "YouTube, TikTok yoki Instagram "
-        "video havolasini yuboring."
+    match = re.search(
+        r"https?://[^\s<>]+",
+        text
     )
 
+    if not match:
+        return None
 
-async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    url = match.group(0).rstrip(".,!?)]}'\"")
 
-    if not update.message or not update.message.text:
-        return
+    return url
 
-    url = update.message.text.strip()
-    parsed = urlparse(url)
 
-    host = (parsed.hostname or "").lower()
+# =====================================
+# 3. VIDEONI YUKLAB OLISH
+# =====================================
 
-    if parsed.scheme not in ("http", "https"):
-        await update.message.reply_text(
-            "Iltimos, to'g'ri video havolasini yuboring."
-        )
-        return
+def download_video(url):
 
-    if not any(
-        host == domain or host.endswith("." + domain)
-        for domain in ALLOWED_DOMAINS
-    ):
-        await update.message.reply_text(
-            "Faqat YouTube, TikTok yoki Instagram "
-            "havolalarini yuboring."
-        )
-        return
-
-    message = await update.message.reply_text(
-        "⏳ Video yuklanmoqda, kuting..."
+    temp_dir = tempfile.mkdtemp(
+        prefix="tuya_video_"
     )
 
     try:
-        with tempfile.TemporaryDirectory() as folder:
 
-            file_path = await asyncio.to_thread(
-                download_video, url, folder
+        options = {
+            "outtmpl": os.path.join(
+                temp_dir,
+                "%(id)s.%(ext)s"
+            ),
+
+            "format": "best[ext=mp4]/best",
+
+            "merge_output_format": "mp4",
+
+            "noplaylist": True,
+
+            "quiet": True,
+
+            "no_warnings": True,
+
+            "ignoreerrors": False,
+
+            "retries": 3,
+
+            "fragment_retries": 3,
+
+            "socket_timeout": 30,
+
+            "restrictfilenames": True,
+
+            "overwrites": True,
+        }
+
+        with yt_dlp.YoutubeDL(options) as ydl:
+
+            info = ydl.extract_info(
+                url,
+                download=True
             )
 
-            await message.edit_text(
-                "✅ Video tayyor! Yuborilmoqda..."
-            )
-
-            with open(file_path, "rb") as video_file:
-                await update.message.reply_video(
-                    video=video_file,
-                    caption="🎬 Video tayyor!"
+            if not info:
+                raise Exception(
+                    "Video haqida ma'lumot olinmadi"
                 )
 
-            await message.delete()
+            title = info.get(
+                "title",
+                "Video"
+            )
 
-    except Exception as e:
-    logging.exception("Video yuklashda xato:")
+        # Yuklangan videoni topish
+        video_files = []
 
-    await message.edit_text(
-        f"❌ Xatolik yuz berdi:\n{str(e)[:1000]}"
-    )
+        for extension in [
+            "mp4",
+            "mkv",
+            "webm",
+            "mov",
+            "m4v"
+        ]:
+
+            video_files.extend(
+                glob.glob(
+                    os.path.join(
+                        temp_dir,
+                        f"*.{extension}"
+                    )
+                )
+            )
+
+        if not video_files:
+            raise Exception(
+                "Yuklangan video fayli topilmadi"
+            )
+
+        video_path = max(
+            video_files,
+            key=os.path.getsize
         )
 
+        # Fayl hajmini tekshirish
+        file_size = os.path.getsize(
+            video_path
+        )
+
+        if file_size > MAX_FILE_SIZE:
+
+            raise Exception(
+                "Video hajmi Telegram bot limiti uchun katta"
+            )
+
+        return video_path, title, temp_dir
+
+    except Exception:
+
+        shutil.rmtree(
+            temp_dir,
+            ignore_errors=True
+        )
+
+        raise
+
+
+# =====================================
+# 4. /START BUYRUG'I
+# =====================================
+
+async def start(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    text = (
+        "👋 Assalomu alaykum!\n\n"
+        "🎬 TUYA 🐫 VIDEO TOP botiga xush kelibsiz!\n\n"
+        "📥 Videoni yuklab olish uchun "
+        "YouTube, TikTok, Instagram yoki "
+        "Facebook havolasini yuboring.\n\n"
+        "🚀 Havolani yuboring — videoni "
+        "tayyorlab beramiz!"
+    )
+
+    await update.message.reply_text(text)
+
+
+# =====================================
+# 5. VIDEO YUKLASH FUNKSIYASI
+# =====================================
+
+async def handle_video(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    message = update.message
+
+    if not message or not message.text:
+        return
+
+    url = get_url(message.text)
+
+    if not url:
+
+        await message.reply_text(
+            "❌ Havola topilmadi.\n\n"
+            "Iltimos, video havolasini yuboring."
+        )
+
+        return
+
+    status = await message.reply_text(
+        "⏳ Video yuklanmoqda...\n"
+        "Iltimos, biroz kuting."
+    )
+
+    temp_dir = None
+
+    try:
+
+        async with DOWNLOAD_SEMAPHORE:
+
+            video_path, title, temp_dir = (
+                await asyncio.to_thread(
+                    download_video,
+                    url
+                )
+            )
+
+            await status.edit_text(
+                "📤 Video tayyor!\n"
+                "Telegramga yuborilmoqda..."
+            )
+
+            with open(video_path, "rb") as video:
+
+                await message.reply_video(
+                    video=video,
+                    caption=(
+                        f"✅ Video muvaffaqiyatli yuklandi!\n\n"
+                        f"🎬 {title[:700]}"
+                    ),
+                    supports_streaming=True,
+                    read_timeout=180,
+                    write_timeout=180,
+                    connect_timeout=30
+                )
+
+            await status.delete()
+
+    except Exception as error:
+
+        logger.exception(
+            "Video yuklashda xatolik"
+        )
+
+        error_text = str(error).lower()
+
+        if "telegram bot limiti" in error_text:
+
+            user_message = (
+                "❌ Video hajmi juda katta.\n"
+                "Kichikroq videoni yuborib ko‘ring."
+            )
+
+        elif "unsupported url" in error_text:
+
+            user_message = (
+                "❌ Bu havolani qo‘llab-quvvatlab bo‘lmadi.\n"
+                "Boshqa video havolasini yuboring."
+            )
+
+        else:
+
+            user_message = (
+                "❌ Video yuklab olinmadi.\n\n"
+                "Havolani tekshiring yoki boshqa "
+                "video yuboring."
+            )
+
+        try:
+
+            await status.edit_text(
+                user_message
+            )
+
+        except Exception:
+
+            await message.reply_text(
+                user_message
+            )
+
+    finally:
+
+        if temp_dir:
+
+            shutil.rmtree(
+                temp_dir,
+                ignore_errors=True
+            )
+
+
+# =====================================
+# 6. XATO XABARLARINI USHLASH
+# =====================================
+
+async def error_handler(
+    update: object,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    logger.error(
+        "Botda kutilmagan xatolik:",
+        exc_info=context.error
+    )
+
+
+# =====================================
+# 7. BOTNI ISHGA TUSHIRISH
+# =====================================
 
 def main():
 
     if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN sozlanmagan!")
 
-    app = Application.builder().token(BOT_TOKEN).build()
+        raise RuntimeError(
+            "BOT_TOKEN topilmadi! "
+            "GitHub Secrets ichiga BOT_TOKEN kiriting."
+        )
 
-    app.add_handler(
-        CommandHandler("start", start)
+    application = (
+        Application.builder()
+        .token(BOT_TOKEN)
+        .build()
     )
 
-    app.add_handler(
-        MessageHandler(
-            filters.TEXT & ~filters.COMMAND,
-            handle_link
+    application.add_handler(
+        CommandHandler(
+            "start",
+            start
         )
     )
 
-    print("Bot ishga tushdi!")
+    application.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            handle_video
+        )
+    )
 
-    app.run_polling()
+    application.add_error_handler(
+        error_handler
+    )
 
+    logger.info(
+        "TUYA KÖRDIM BOT ISHGA TUSHDI"
+    )
+
+    application.run_polling(
+        drop_pending_updates=True
+    )
+
+
+# =====================================
+# 8. DASTURNI BOSHLASH
+# =====================================
 
 if __name__ == "__main__":
     main()
