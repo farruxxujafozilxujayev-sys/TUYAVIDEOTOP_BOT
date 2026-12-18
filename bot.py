@@ -114,11 +114,11 @@ async def handle_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await message.delete()
 
     except Exception as e:
-        logging.exception("Video yuklashda xato:")
+    logging.exception("Video yuklashda xato:")
 
-        await message.edit_text(
-            "❌ Video yuklab olinmadi.\n\n"
-            "Havolani tekshiring yoki boshqa video yuboring."
+    await message.edit_text(
+        f"❌ Xatolik yuz berdi:\n{str(e)[:1000]}"
+    )
         )
 
 
